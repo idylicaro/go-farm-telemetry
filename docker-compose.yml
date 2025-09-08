@@ -1,0 +1,104 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: farm_telemetry_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - farm_telemetry_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # RabbitMQ Message Queue
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: farm_telemetry_queue
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+      - "${RABBITMQ_PORT}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - farm_telemetry_network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Ingestion API Service
+  ingestion-api:
+    build:
+      context: ./services/ingestion-api
+      dockerfile: Dockerfile
+    container_name: farm_telemetry_api
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL}
+      API_PORT: ${API_PORT}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE}
+    ports:
+      - "${API_PORT}:${API_PORT}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - farm_telemetry_network
+    restart: unless-stopped
+
+  # Data Processor Service
+  data-processor:
+    build:
+      context: ./services/data-processor
+      dockerfile: Dockerfile
+    container_name: farm_telemetry_processor
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL}
+      POSTGRES_URL: ${POSTGRES_URL}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - farm_telemetry_network
+    restart: unless-stopped
+
+  # Telemetry Simulator Service
+  telemetry-simulator:
+    build:
+      context: ./services/telemetry-simulator
+      dockerfile: Dockerfile
+    container_name: farm_telemetry_simulator
+    environment:
+      API_URL: ${API_URL}
+      SIMULATION_INTERVAL: ${SIMULATION_INTERVAL}
+    depends_on:
+      - ingestion-api
+    networks:
+      - farm_telemetry_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  farm_telemetry_network:
+    driver: bridge
