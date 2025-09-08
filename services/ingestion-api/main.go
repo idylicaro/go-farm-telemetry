@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,11 +34,17 @@ type APIResponse struct {
 	Data    interface{} `json:"data,omitempty"`
 }
 
-// RabbitMQConnection manages the RabbitMQ connection
+// RabbitMQConnection manages the RabbitMQ connection with auto-reconnection
 type RabbitMQConnection struct {
-	conn    *amqp.Connection
-	channel *amqp.Channel
-	queue   amqp.Queue
+	url         string
+	queueName   string
+	conn        *amqp.Connection
+	channel     *amqp.Channel
+	queue       amqp.Queue
+	connected   bool
+	mutex       sync.RWMutex
+	closeChan   chan *amqp.Error
+	reconnectCh chan bool
 }
 
 func main() {
@@ -56,11 +64,17 @@ func main() {
 		queueName = "telemetry_data"
 	}
 
-	rabbitMQ, err := initRabbitMQ(rabbitmqURL, queueName)
-	if err != nil {
-		log.Fatalf("Failed to initialize RabbitMQ: %v", err)
+	rabbitMQ := &RabbitMQConnection{
+		url:         rabbitmqURL,
+		queueName:   queueName,
+		reconnectCh: make(chan bool),
 	}
-	defer rabbitMQ.close()
+
+	// Start connection with retry logic
+	go rabbitMQ.startWithRetry()
+
+	// Wait a moment for initial connection
+	time.Sleep(2 * time.Second)
 
 	// Initialize Gin router
 	gin.SetMode(gin.ReleaseMode)
@@ -87,9 +101,10 @@ func main() {
 			Status:  "success",
 			Message: "Farm Telemetry Ingestion API is healthy",
 			Data: map[string]interface{}{
-				"timestamp": time.Now(),
-				"version":   "1.0.0",
-				"service":   "ingestion-api",
+				"timestamp":          time.Now(),
+				"version":            "1.0.0",
+				"service":            "ingestion-api",
+				"rabbitmq_connected": rabbitMQ.isConnected(),
 			},
 		})
 	})
@@ -121,7 +136,7 @@ func main() {
 	}
 
 	log.Printf("🚀 Farm Telemetry Ingestion API starting on port %s", port)
-	log.Printf("📡 Connected to RabbitMQ queue: %s", queueName)
+	log.Printf("📡 Connecting to RabbitMQ queue: %s", queueName)
 	log.Printf("🌐 Endpoints available:")
 	log.Printf("   POST /telemetry - Submit telemetry data")
 	log.Printf("   GET  /health    - Health check")
@@ -131,67 +146,168 @@ func main() {
 	}
 }
 
-// initRabbitMQ initializes the RabbitMQ connection and declares the queue
-func initRabbitMQ(url, queueName string) (*RabbitMQConnection, error) {
+// startWithRetry initializes the RabbitMQ connection with retry logic
+func (r *RabbitMQConnection) startWithRetry() {
+	for {
+		err := r.connect()
+		if err != nil {
+			log.Printf("❌ Failed to connect to RabbitMQ: %v. Retrying in 5 seconds...", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+
+		log.Printf("✅ Successfully connected to RabbitMQ queue: %s", r.queueName)
+
+		// Monitor connection
+		r.monitorConnection()
+
+		// If we reach here, connection was lost
+		log.Printf("⚠️  RabbitMQ connection lost. Attempting to reconnect...")
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// connect establishes a connection to RabbitMQ
+func (r *RabbitMQConnection) connect() error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	// Close existing connections if any
+	r.disconnect()
+
 	// Connect to RabbitMQ
-	conn, err := amqp.Dial(url)
+	conn, err := amqp.Dial(r.url)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// Create a channel
 	ch, err := conn.Channel()
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return err
 	}
 
 	// Declare the queue
 	queue, err := ch.QueueDeclare(
-		queueName, // name
-		true,      // durable
-		false,     // delete when unused
-		false,     // exclusive
-		false,     // no-wait
-		nil,       // arguments
+		r.queueName, // name
+		true,        // durable
+		false,       // delete when unused
+		false,       // exclusive
+		false,       // no-wait
+		nil,         // arguments
 	)
 	if err != nil {
 		ch.Close()
 		conn.Close()
-		return nil, err
+		return err
 	}
 
-	return &RabbitMQConnection{
-		conn:    conn,
-		channel: ch,
-		queue:   queue,
-	}, nil
+	r.conn = conn
+	r.channel = ch
+	r.queue = queue
+	r.connected = true
+
+	// Set up close notification
+	r.closeChan = make(chan *amqp.Error)
+	r.conn.NotifyClose(r.closeChan)
+
+	return nil
 }
 
-// close closes the RabbitMQ connection
-func (r *RabbitMQConnection) close() {
+// disconnect closes the current connection
+func (r *RabbitMQConnection) disconnect() {
+	r.connected = false
 	if r.channel != nil {
 		r.channel.Close()
+		r.channel = nil
 	}
 	if r.conn != nil {
 		r.conn.Close()
+		r.conn = nil
 	}
 }
 
-// publishMessage publishes a message to the RabbitMQ queue
+// monitorConnection monitors the connection and triggers reconnection if needed
+func (r *RabbitMQConnection) monitorConnection() {
+	err := <-r.closeChan
+	if err != nil {
+		log.Printf("⚠️  RabbitMQ connection closed: %v", err)
+	}
+	r.mutex.Lock()
+	r.connected = false
+	r.mutex.Unlock()
+}
+
+// isConnected returns the current connection status
+func (r *RabbitMQConnection) isConnected() bool {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return r.connected && r.conn != nil && !r.conn.IsClosed()
+}
+
+// publishMessage publishes a message to the RabbitMQ queue with retry logic
 func (r *RabbitMQConnection) publishMessage(data []byte) error {
-	return r.channel.Publish(
-		"",           // exchange
-		r.queue.Name, // routing key (queue name)
-		false,        // mandatory
-		false,        // immediate
-		amqp.Publishing{
-			ContentType:  "application/json",
-			Body:         data,
-			DeliveryMode: amqp.Persistent, // Make message persistent
-			Timestamp:    time.Now(),
-		},
-	)
+	maxRetries := 3
+	retryDelay := 1 * time.Second
+
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		if !r.isConnected() {
+			if attempt < maxRetries-1 {
+				log.Printf("⚠️  RabbitMQ not connected, waiting for reconnection... (attempt %d/%d)", attempt+1, maxRetries)
+				time.Sleep(retryDelay)
+				continue
+			}
+			return fmt.Errorf("RabbitMQ not connected after %d attempts", maxRetries)
+		}
+
+		r.mutex.RLock()
+		channel := r.channel
+		queueName := r.queue.Name
+		r.mutex.RUnlock()
+
+		if channel == nil {
+			r.mutex.RUnlock()
+			if attempt < maxRetries-1 {
+				time.Sleep(retryDelay)
+				continue
+			}
+			return fmt.Errorf("channel is nil")
+		}
+
+		err := channel.Publish(
+			"",        // exchange
+			queueName, // routing key (queue name)
+			false,     // mandatory
+			false,     // immediate
+			amqp.Publishing{
+				ContentType:  "application/json",
+				Body:         data,
+				DeliveryMode: amqp.Persistent, // Make message persistent
+				Timestamp:    time.Now(),
+			},
+		)
+
+		if err == nil {
+			return nil // Success
+		}
+
+		log.Printf("⚠️  Failed to publish message (attempt %d/%d): %v", attempt+1, maxRetries, err)
+
+		// Mark as disconnected if we get a connection error
+		if amqpErr, ok := err.(*amqp.Error); ok && (amqpErr.Code == 504 || amqpErr.Code == 503) {
+			r.mutex.Lock()
+			r.connected = false
+			r.mutex.Unlock()
+		}
+
+		if attempt < maxRetries-1 {
+			time.Sleep(retryDelay)
+			retryDelay *= 2 // Exponential backoff
+		}
+	}
+
+	return fmt.Errorf("failed to publish message after %d attempts", maxRetries)
 }
 
 // handleTelemetryData processes incoming telemetry data
@@ -229,6 +345,16 @@ func handleTelemetryData(c *gin.Context, rabbitMQ *RabbitMQConnection) {
 		c.JSON(http.StatusInternalServerError, APIResponse{
 			Status:  "error",
 			Message: "Failed to process telemetry data",
+		})
+		return
+	}
+
+	// Check if RabbitMQ is connected
+	if !rabbitMQ.isConnected() {
+		log.Printf("⚠️  RabbitMQ is not connected for device: %s", telemetryData.DeviceID)
+		c.JSON(http.StatusServiceUnavailable, APIResponse{
+			Status:  "error",
+			Message: "Message queue temporarily unavailable, please try again",
 		})
 		return
 	}

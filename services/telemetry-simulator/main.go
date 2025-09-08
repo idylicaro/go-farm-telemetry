@@ -72,11 +72,26 @@ func generateAndSendTelemetry(apiURL string) {
 	for _, sensorID := range sensors {
 		data := generateSensorData(sensorID)
 
-		if err := sendTelemetryData(apiURL, data); err != nil {
-			log.Printf("❌ Failed to send data from %s: %v", sensorID, err)
-		} else {
-			log.Printf("✅ Data sent successfully from %s (Moisture: %.1f%%, Temp: %.1f°C)",
-				sensorID, data.Moisture, data.Temperature)
+		// Retry logic for sending data
+		maxRetries := 3
+		var err error
+
+		for attempt := 0; attempt < maxRetries; attempt++ {
+			err = sendTelemetryData(apiURL, data)
+			if err == nil {
+				log.Printf("✅ Data sent successfully from %s (Moisture: %.1f%%, Temp: %.1f°C)",
+					sensorID, data.Moisture, data.Temperature)
+				break
+			}
+
+			if attempt < maxRetries-1 {
+				log.Printf("⚠️  Retry %d/%d for %s: %v", attempt+1, maxRetries, sensorID, err)
+				time.Sleep(time.Duration(attempt+1) * time.Second) // Exponential backoff
+			}
+		}
+
+		if err != nil {
+			log.Printf("❌ Failed to send data from %s after %d attempts: %v", sensorID, maxRetries, err)
 		}
 
 		// Small delay between sensors to avoid overwhelming the API
@@ -197,17 +212,31 @@ func sendTelemetryData(apiURL string, data TelemetryData) error {
 	}
 
 	url := apiURL + "/telemetry"
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+
+	// Create HTTP client with timeout
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+
+	resp, err := client.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to send HTTP request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+	// Handle different status codes
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusAccepted:
+		return nil
+	case http.StatusServiceUnavailable:
+		return fmt.Errorf("service temporarily unavailable (503) - message queue down")
+	case http.StatusInternalServerError:
+		return fmt.Errorf("server error (500) - check API logs")
+	case http.StatusBadRequest:
+		return fmt.Errorf("bad request (400) - invalid data format")
+	default:
 		return fmt.Errorf("unexpected response status: %d", resp.StatusCode)
 	}
-
-	return nil
 }
 
 // round rounds a float64 to the specified number of decimal places
