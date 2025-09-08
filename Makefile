@@ -66,6 +66,7 @@ deps: ## Install Go dependencies for all services
 	@cd services/telemetry-simulator && go mod tidy
 	@cd services/ingestion-api && go mod tidy
 	@cd services/data-processor && go mod tidy
+	@cd services/db-analytics && go mod tidy
 
 db-connect: ## Connect to PostgreSQL database
 	@docker-compose exec postgres psql -U telemetry_user -d farm_telemetry
@@ -76,12 +77,21 @@ db-query: ## Run a sample query to show recent telemetry data
 rabbitmq-stats: ## Show RabbitMQ queue statistics
 	@docker-compose exec rabbitmq rabbitmqctl list_queues
 
+analytics: ## Generate comprehensive database analytics and statistics report
+	@echo "📊 Generating Database Analytics Report..."
+	@echo "📈 This will analyze telemetry data and show comprehensive statistics"
+	@echo ""
+	@cd services/db-analytics && \
+		POSTGRES_URL="postgres://telemetry_user:telemetry_secret_2024@localhost:5432/farm_telemetry?sslmode=disable" \
+		go run main.go
+
 # Go Development Commands
 go-deps: ## Download Go dependencies for all services
 	@echo "📦 Downloading Go dependencies for all services..."
 	@cd services/telemetry-simulator && go mod download
 	@cd services/ingestion-api && go mod download
 	@cd services/data-processor && go mod download
+	@cd services/db-analytics && go mod download
 	@echo "✅ All dependencies downloaded!"
 
 go-tidy: ## Clean up Go modules for all services
@@ -89,6 +99,7 @@ go-tidy: ## Clean up Go modules for all services
 	@cd services/telemetry-simulator && go mod tidy
 	@cd services/ingestion-api && go mod tidy
 	@cd services/data-processor && go mod tidy
+	@cd services/db-analytics && go mod tidy
 	@echo "✅ All modules tidied!"
 
 go-run-simulator: ## Run telemetry simulator locally
@@ -102,6 +113,13 @@ go-run-api: ## Run ingestion API locally
 go-run-processor: ## Run data processor locally
 	@echo "⚙️ Starting data processor..."
 	@cd services/data-processor && go run main.go
+
+go-run-analytics: ## Run database analytics locally (requires database)
+	@echo "📊 Starting database analytics locally..."
+	@echo "📈 Make sure PostgreSQL is running first: make start-infra"
+	@cd services/db-analytics && \
+		POSTGRES_URL="postgres://telemetry_user:telemetry_secret_2024@localhost:5432/farm_telemetry?sslmode=disable" \
+		go run main.go
 
 # Development setup
 dev-setup: ## Set up complete development environment
@@ -157,6 +175,9 @@ dev-setup: ## Set up complete development environment
 	@echo "   3. Or run everything with Docker:"
 	@echo "      make start"
 	@echo ""
+	@echo "   4. Generate analytics reports:"
+	@echo "      make analytics        # Database statistics"
+	@echo ""
 	@echo "📚 See docs/DEVELOPMENT.md for detailed instructions!"
 
 start-infra: ## Start only infrastructure services (DB + RabbitMQ)
@@ -196,3 +217,4 @@ check-env: ## Check if all required tools are installed
 dev-api: go-run-api ## Run API in development mode (alias)
 dev-processor: go-run-processor ## Run processor in development mode (alias)
 dev-simulator: go-run-simulator ## Run simulator in development mode (alias)
+dev-analytics: go-run-analytics ## Run analytics in development mode (alias)
