@@ -141,30 +141,20 @@ dev-setup: ## Set up complete development environment
 		echo "❌ Docker Compose not found"; \
 		exit 1; \
 	fi
-	@echo ""
-	@echo "💻 Checking VS Code..."
-	@if command -v code >/dev/null 2>&1; then \
-		echo "✅ VS Code found"; \
-		echo "💡 To open workspace: code .vscode/farm-telemetry.code-workspace"; \
-	else \
-		echo "⚠️  VS Code not found in PATH, but you can open manually"; \
-	fi
+	
 	@echo ""
 	@echo "🎉 Development environment setup complete!"
 	@echo ""
 	@echo "� Next steps:"
-	@echo "   1. Open VS Code workspace:"
-	@echo "      code .vscode/farm-telemetry.code-workspace"
-	@echo ""
-	@echo "   2. Start infrastructure:"
+	@echo "   1. Start infrastructure:"
 	@echo "      make start-infra"
 	@echo ""
-	@echo "   3. Run services individually:"
+	@echo "   2. Run services individually:"
 	@echo "      make go-run-api        # Terminal 1"
 	@echo "      make go-run-processor  # Terminal 2"
 	@echo "      make go-run-simulator  # Terminal 3"
 	@echo ""
-	@echo "   4. Or run everything with Docker:"
+	@echo "   3. Or run everything with Docker:"
 	@echo "      make start"
 	@echo ""
 	@echo "📚 See docs/DEVELOPMENT.md for detailed instructions!"
@@ -200,13 +190,6 @@ check-env: ## Check if all required tools are installed
 		echo "  ✅ Docker Compose (plugin) $$(docker compose version)"; \
 	else \
 		echo "  ❌ Docker Compose not found"; \
-	fi
-	@echo ""
-	@echo "VS Code:"
-	@if command -v code >/dev/null 2>&1; then \
-		echo "  ✅ VS Code found in PATH"; \
-	else \
-		echo "  ⚠️  VS Code not found in PATH"; \
 	fi
 
 # Development targets (legacy aliases)
